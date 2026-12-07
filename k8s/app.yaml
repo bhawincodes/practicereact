@@ -1,7 +1,13 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: practice
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: employee-rbac-api
+  namespace: practice
 spec:
   replicas: 2
   selector:
@@ -14,34 +20,49 @@ spec:
     spec:
       containers:
         - name: api
-          image: employee-rbac-api:latest
+          image: ${ACR_LOGIN_SERVER}/employee-rbac-api:${IMAGE_TAG}
           imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 3000
+            - name: http
+              containerPort: 3000
           env:
             - name: PORT
               value: "3000"
           readinessProbe:
             httpGet:
               path: /health
-              port: 3000
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 250m
+              memory: 256Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: employee-rbac-api
+  namespace: practice
 spec:
-  type: LoadBalancer
+  type: ClusterIP
   selector:
     app: employee-rbac-api
   ports:
-    - port: 3000
-      targetPort: 3000
+    - name: http
+      port: 3000
+      targetPort: http
 ---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: practicereact
+  namespace: practice
 spec:
   replicas: 2
   selector:
@@ -54,19 +75,37 @@ spec:
     spec:
       containers:
         - name: web
-          image: practicereact:latest
-          imagePullPolicy: Always
+          image: ${ACR_LOGIN_SERVER}/practicereact:${IMAGE_TAG}
+          imagePullPolicy: IfNotPresent
           ports:
-            - containerPort: 80
+            - name: http
+              containerPort: 80
+          readinessProbe:
+            httpGet:
+              path: /
+              port: http
+          livenessProbe:
+            httpGet:
+              path: /
+              port: http
+          resources:
+            requests:
+              cpu: 25m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
 ---
 apiVersion: v1
 kind: Service
 metadata:
   name: practicereact
+  namespace: practice
 spec:
   type: LoadBalancer
   selector:
     app: practicereact
   ports:
-    - port: 80
-      targetPort: 80
+    - name: http
+      port: 80
+      targetPort: http

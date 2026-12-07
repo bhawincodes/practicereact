@@ -1,4 +1,8 @@
-const apiBase = `${window.location.protocol}//${window.location.hostname}:3000`
+// Vite dev server is a different origin from the API. The container serves
+// the built app and proxies /backend to employee-rbac-api on the same host.
+const apiBase = import.meta.env.DEV
+  ? `${window.location.protocol}//${window.location.hostname}:3000`
+  : ''
 
 export async function getJson(path) {
   const response = await fetch(`${apiBase}${path}`)

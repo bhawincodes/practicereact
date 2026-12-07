@@ -1,0 +1,142 @@
+# Builds both images, creates an AKS cluster if it does not exist, and deploys them.
+#
+# One-time Azure setup (OIDC, no stored client secret):
+#   az ad app create --display-name github-azurepractice
+#   az ad sp create --id <appId>
+#   az role assignment create --role Contributor --assignee <appId> --scope /subscriptions/<subscriptionId>
+#   az role assignment create --role "User Access Administrator" --assignee <appId> --scope /subscriptions/<subscriptionId>
+#   az ad app federated-credential create --id <appId> --parameters '{
+#     "name": "github-main",
+#     "issuer": "https://token.actions.githubusercontent.com",
+#     "subject": "repo:<owner>/<repo>:ref:refs/heads/main",
+#     "audiences": ["api://AzureADTokenExchange"]
+#   }'
+#
+# GitHub repository secrets:
+#   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+
+name: Deploy to AKS
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - employee-rbac-api/**
+      - practicereact/**
+      - k8s/**
+      - .github/workflows/deploy-aks.yml
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-aks
+  cancel-in-progress: false
+
+env:
+  AZURE_RESOURCE_GROUP: rg-azurepractice
+  AKS_CLUSTER_NAME: aks-azurepractice
+  AZURE_LOCATION: centralindia
+  K8S_NAMESPACE: practice
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Log in to Azure
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Set image names
+        run: |
+          owner=$(printf '%s' '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9')
+          acr_name="acr${owner}prac"
+          acr_name="${acr_name:0:50}"
+          echo "ACR_NAME=${acr_name}" >> "$GITHUB_ENV"
+          echo "IMAGE_TAG=${GITHUB_SHA::12}" >> "$GITHUB_ENV"
+
+      - name: Create resource group, registry, and cluster
+        run: |
+          az group create \
+            --name "$AZURE_RESOURCE_GROUP" \
+            --location "$AZURE_LOCATION"
+
+          if ! az acr show --name "$ACR_NAME" --resource-group "$AZURE_RESOURCE_GROUP" >/dev/null 2>&1; then
+            az acr create \
+              --name "$ACR_NAME" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --sku Basic \
+              --admin-enabled false
+          fi
+
+          if ! az aks show --name "$AKS_CLUSTER_NAME" --resource-group "$AZURE_RESOURCE_GROUP" >/dev/null 2>&1; then
+            az aks create \
+              --name "$AKS_CLUSTER_NAME" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --location "$AZURE_LOCATION" \
+              --node-count 1 \
+              --node-vm-size Standard_B2s \
+              --generate-ssh-keys \
+              --attach-acr "$ACR_NAME" \
+              --enable-managed-identity
+          else
+            az aks update \
+              --name "$AKS_CLUSTER_NAME" \
+              --resource-group "$AZURE_RESOURCE_GROUP" \
+              --attach-acr "$ACR_NAME"
+          fi
+
+          login_server=$(az acr show --name "$ACR_NAME" --resource-group "$AZURE_RESOURCE_GROUP" --query loginServer --output tsv)
+          echo "ACR_LOGIN_SERVER=${login_server}" >> "$GITHUB_ENV"
+
+      - name: Build and push images
+        run: |
+          az acr login --name "$ACR_NAME"
+          docker build \
+            --tag "$ACR_LOGIN_SERVER/employee-rbac-api:$IMAGE_TAG" \
+            employee-rbac-api
+          docker build \
+            --tag "$ACR_LOGIN_SERVER/practicereact:$IMAGE_TAG" \
+            practicereact
+          docker push "$ACR_LOGIN_SERVER/employee-rbac-api:$IMAGE_TAG"
+          docker push "$ACR_LOGIN_SERVER/practicereact:$IMAGE_TAG"
+
+      - name: Install kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Deploy to the cluster
+        run: |
+          az aks get-credentials \
+            --name "$AKS_CLUSTER_NAME" \
+            --resource-group "$AZURE_RESOURCE_GROUP" \
+            --overwrite-existing
+
+          envsubst '${ACR_LOGIN_SERVER} ${IMAGE_TAG}' < k8s/app.yaml | kubectl apply -f -
+
+          kubectl rollout status deployment/employee-rbac-api --namespace "$K8S_NAMESPACE" --timeout=180s
+          kubectl rollout status deployment/practicereact --namespace "$K8S_NAMESPACE" --timeout=180s
+
+          echo "Waiting for the frontend load balancer address"
+          for _ in $(seq 1 30); do
+            ip=$(kubectl get service practicereact \
+              --namespace "$K8S_NAMESPACE" \
+              --output jsonpath='{.status.loadBalancer.ingress[0].ip}')
+            if [ -n "$ip" ]; then
+              echo "Frontend is available at http://${ip}"
+              echo "API is available at http://${ip}/backend/employees"
+              exit 0
+            fi
+            sleep 10
+          done
+          echo "Load balancer address was not assigned in time. Check: kubectl get svc -n $K8S_NAMESPACE"
+          exit 1
