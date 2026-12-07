@@ -1,5 +1,7 @@
+const apiBase = `${window.location.protocol}//${window.location.hostname}:3000`
+
 export async function getJson(path) {
-  const response = await fetch(path)
+  const response = await fetch(`${apiBase}${path}`)
   if (!response.ok) {
     throw new Error(`Request failed (${response.status})`)
   }

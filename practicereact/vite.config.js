@@ -3,9 +3,9 @@ import { defineConfig } from 'vite'
 
 export default defineConfig({
   plugins: [react()],
-  server: {
-    proxy: {
-      '/backend': 'http://localhost:3000',
-    },
-  },
+  // server: {
+  //   proxy: {
+  //     '/backend': 'http://localhost:3000',
+  //   },
+  // },
 })

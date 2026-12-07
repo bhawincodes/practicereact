@@ -1,0 +1,72 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: employee-rbac-api
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: employee-rbac-api
+  template:
+    metadata:
+      labels:
+        app: employee-rbac-api
+    spec:
+      containers:
+        - name: api
+          image: employee-rbac-api:latest
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 3000
+          env:
+            - name: PORT
+              value: "3000"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 3000
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: employee-rbac-api
+spec:
+  type: LoadBalancer
+  selector:
+    app: employee-rbac-api
+  ports:
+    - port: 3000
+      targetPort: 3000
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: practicereact
+spec:
+  replicas: 2
+  selector:
+    matchLabels:
+      app: practicereact
+  template:
+    metadata:
+      labels:
+        app: practicereact
+    spec:
+      containers:
+        - name: web
+          image: practicereact:latest
+          imagePullPolicy: Always
+          ports:
+            - containerPort: 80
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: practicereact
+spec:
+  type: LoadBalancer
+  selector:
+    app: practicereact
+  ports:
+    - port: 80
+      targetPort: 80
